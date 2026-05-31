@@ -1,0 +1,83 @@
+// =========================================================================
+// 1. DEFINISI AREA DAN PARAMETER WAKTU
+// =========================================================================
+// Pastikan Anda sudah menggambar titik di peta sehingga variabel 'point' ini aktif
+var roi = ee.Geometry.Point([139.7922, -6.5763]); 
+
+// Tentukan rentang tanggal sebelum (before) dan sesudah (after) kejadian kebakaran
+var tgl_mulai_before = '2024-01-01';
+var tgl_selesai_before = '2024-12-31';
+
+var tgl_mulai_after = '2025-01-01';
+var tgl_selesai_after = '2025-12-31';
+
+// Max toleransi tutupan awan (persen)
+var max_cloud = 40; 
+
+// =========================================================================
+// 2. MEMANGGIL DAN FILTER IMAGE COLLECTION (LANDSAT 8 C2 T1 L2)
+// =========================================================================
+// Koleksi Sebelum Kejadian (Before)
+var beforeCollection = ee.ImageCollection('LANDSAT/LC08/C02/T1_L2')
+    .filterBounds(roi)
+    .filterDate(tgl_mulai_before, tgl_selesai_before)
+    .filter(ee.Filter.lt('CLOUD_COVER', max_cloud));
+
+// Koleksi Sesudah Kejadian (After)
+var afterCollection = ee.ImageCollection('LANDSAT/LC08/C02/T1_L2')
+    .filterBounds(roi)
+    .filterDate(tgl_mulai_after, tgl_selesai_after)
+    .filter(ee.Filter.lt('CLOUD_COVER', max_cloud));
+
+// --- DIAGNOSTIK: Cek jumlah citra yang ditemukan di Tab Console ---
+print("Jumlah citra SEBELUM kejadian:", beforeCollection.size());
+print("Jumlah citra SESUDAH kejadian:", afterCollection.size());
+
+
+// =========================================================================
+// 3. FUNGSI KALIBRASI SKALA & PEMBUATAN MOSAIK MEDIAN
+// =========================================================================
+// Fungsi untuk menerapkan faktor skala pada Landsat 8 Collection 2
+function applyScaleFactors(image) {
+  var opticalBands = image.select('SR_B.*').multiply(0.0000275).add(-0.2);
+  return image.addBands(opticalBands, null, true);
+}
+
+// Terapkan fungsi skala dan ambil nilai tengah (median)
+var beforeImage = beforeCollection.map(applyScaleFactors).median();
+var afterImage = afterCollection.map(applyScaleFactors).median();
+
+
+// =========================================================================
+// 4. PERHITUNGAN NBR & dNBR (SELISIH)
+// =========================================================================
+// Rumus NBR Landsat 8 = (Band 5 - Band 7) / (Band 5 + Band 7)
+// *Catatan: Untuk NBR vegetasi umumnya menggunakan Nir (B5) dan Swir2 (B7).
+// Jika Anda spesifik ingin menguji Band 4 (Red) dan Band 7, ubah 'SR_B5' menjadi 'SR_B4'.
+
+var nbrBefore = beforeImage.normalizedDifference(['SR_B5', 'SR_B7']).rename('NBR_Before');
+var nbrAfter = afterImage.normalizedDifference(['SR_B5', 'SR_B7']).rename('NBR_After');
+
+// Hitung dNBR (Delta NBR untuk melihat tingkat keparahan area bekas terbakar)
+var dNbr = nbrBefore.subtract(nbrAfter).rename('dNBR');
+
+
+// =========================================================================
+// 5. VISUALISASI KE PETA GEE
+// =========================================================================
+// Fokuskan peta otomatis ke objek point Anda
+Map.centerObject(roi, 10);
+
+// Parameter visualisasi citra asli (SWIR2, NIR, Red) -> Bagus untuk melihat area terbakar
+var visTrueColor = {bands: ['SR_B7', 'SR_B5', 'SR_B4'], min: 0, max: 0.3};
+
+// Tampilkan citra sebelum dan sesudah ke peta
+Map.addLayer(beforeImage, visTrueColor, 'Landsat 8 Sebelum Kejadian');
+Map.addLayer(afterImage, visTrueColor, 'Landsat 8 Sesudah Kejadian');
+
+// Tampilkan indeks hasil perhitungan
+Map.addLayer(nbrBefore, {min: -1, max: 1, palette: ['red', 'white', 'green']}, 'NBR Sebelum');
+Map.addLayer(nbrAfter, {min: -1, max: 1, palette: ['red', 'white', 'green']}, 'NBR Sesudah');
+
+// Tampilkan dNBR (Warna merah pekat mengindikasikan tingkat kebakaran parah)
+Map.addLayer(dNbr, {min: -0.5, max: 0.5, palette: ['green', 'yellow', 'orange', 'red']}, 'Tingkat Keparahan (dNBR)');
